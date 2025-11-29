@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Stable Bottle Counter</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      text-align: center;
+      background-color: #222;
+      color: white;
+      margin: 0; padding: 20px;
+    }
+
+    #cam-container {
+      position: relative;
+      width: 640px;
+      height: 480px;
+      margin: 0 auto;
+      border: 4px solid #555;
+      background: #000;
+    }
+
+    video {
+      position: absolute;
+      top: 0; left: 0;
+      width: 640px; height: 480px;
+      z-index: 1;
+    }
+
+    canvas {
+      position: absolute;
+      top: 0; left: 0;
+      width: 640px; height: 480px;
+      z-index: 2;
+      background: transparent;
+    }
+
+    button {
+      padding: 15px 30px;
+      font-size: 20px;
+      background-color: #28a745;
+      color: white;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      margin-bottom: 15px;
+    }
+
+    #countBox {
+      font-size: 40px;
+      font-weight: bold;
+      color: #00ff00;
+      margin-top: 15px;
+      padding: 10px;
+      border: 2px solid #00ff00;
+      display: inline-block;
+      border-radius: 10px;
+    }
+  </style>
+</head>
+<body>
+
+  <h2>Stable Bottle Counter</h2>
+  <div id="status">Click Start to Begin</div>
+  <br>
+  
+  <button onclick="init()">START CAMERA</button>
+  
+  <div id="cam-container">
+    <video id="video" autoplay muted playsinline></video>
+    <canvas id="canvas" width="640" height="480"></canvas>
+  </div>
+
+  <div id="countBox">Count: 0</div>
+
+<script>
+  let model = undefined;
+  const video = document.getElementById("video");
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const statusText = document.getElementById("status");
+  const countBox = document.getElementById("countBox");
+
+  // --- STABILIZER VARIABLES ---
+  // We will store the last 15 counts here to smooth out the jitter
+  const historySize = 15; 
+  let countHistory = []; 
+
+  async function init() {
+    statusText.innerText = "Loading AI... Please Wait";
+    model = await cocoSsd.load();
+    statusText.innerText = "AI Loaded. Starting Camera...";
+    startCamera();
+  }
+
+  async function startCamera() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 640, height: 480, facingMode: "environment" },
+        audio: false
+      });
+      video.srcObject = stream;
+      video.play();
+      video.onloadeddata = () => {
+        statusText.innerText = "System Running";
+        predictLoop();
+      };
+    } catch (err) {
+      alert("Camera Error: " + err.message);
+    }
+  }
+
+  // --- THE SMOOTHING FUNCTION ---
+  function getSmoothedCount(newCount) {
+    // 1. Add new count to history
+    countHistory.push(newCount);
+
+    // 2. Keep history short (remove oldest if > 15)
+    if (countHistory.length > historySize) {
+      countHistory.shift();
+    }
+
+    // 3. Find the Median (The number in the middle)
+    // Sorting puts low numbers (blips) at start and high numbers at end.
+    // The middle number is usually the "true" count.
+    const sorted = [...countHistory].sort((a, b) => a - b);
+    const median = sorted[Math.floor(sorted.length / 2)];
+    
+    return median;
+  }
+
+  async function predictLoop() {
+    if (video.videoWidth > 0 && video.videoHeight > 0) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+    }
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const predictions = await model.detect(video);
+    
+    // 1. Count what we see in THIS split second
+    let frameCount = 0;
+
+    predictions.forEach(prediction => {
+      if ((prediction.class === 'bottle' || prediction.class === 'cup') && prediction.score > 0.45) {
+        frameCount++;
+        
+        // Draw Box
+        ctx.beginPath();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#00ff00";
+        ctx.rect(...prediction.bbox);
+        ctx.stroke();
+
+        // Draw Label
+        ctx.fillStyle = "#00ff00";
+        ctx.font = "bold 18px Arial";
+        ctx.fillText(
+          prediction.class + " " + Math.round(prediction.score * 100) + "%",
+          prediction.bbox[0],
+          prediction.bbox[1] > 20 ? prediction.bbox[1] - 5 : 20
+        );
+      }
+    });
+
+    // 2. Apply Smoothing (The Magic Fix)
+    // We don't display 'frameCount', we display the 'stableCount'
+    const stableCount = getSmoothedCount(frameCount);
+
+    countBox.innerText = "Count: " + stableCount;
+    
+    requestAnimationFrame(predictLoop);
+  }
+</script>
+
+</body>
+</html>
